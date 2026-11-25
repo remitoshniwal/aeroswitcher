@@ -18,6 +18,10 @@ struct AeroWindow {
     let workspace: String  // which workspace this window is in
     let appName: String
     let title: String
+    // Minimized with the yellow button (sitting in the Dock). Cmd+Tab gives
+    // these no card: the app shows as a tile with its "running" dot instead,
+    // and picking that tile brings the window back (WindowController.swift).
+    var isMinimized: Bool = false
 
     // "Finder" alone isn't useful with two Finder windows open, show the
     // folder name too for Finder specifically. Every other app just shows

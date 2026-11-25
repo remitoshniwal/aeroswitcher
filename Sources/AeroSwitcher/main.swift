@@ -119,9 +119,8 @@ Task { @MainActor in
     // it works from (WindowTracker.swift). Started after the hotkeys so
     // Cmd+Tab works first; the slow part (the first contact with every app)
     // runs in the background. The workspaces and rules come from
-    // config.json; if it has none yet, they are copied in once from an
-    // AeroSpace config if there is one (only read, never changed), else a
-    // starter set is written (Config.swift).
+    // config.json; if it has none yet, a starter set is written once
+    // (addWindowManagerSectionIfMissing, Config.swift).
     addWindowManagerSectionIfMissing()
     // Hooks into the window list, so it starts BEFORE the tracker.
     WorkspaceManager.shared.start()

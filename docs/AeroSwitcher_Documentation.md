@@ -86,6 +86,9 @@ Before 1.0 the tracker ran next to AeroSpace for 9 days (2026-11-05 to 2026-11-1
 - A new window goes to the workspace of the rule whose text is in the app's place on disk (`Google Chrome`, `Steam.app`); if several match, the longest text wins (`RobloxStudio` beats `Roblox`), so the order of rules doesn't matter. No match: to the workspace you are in. A real window (one that can go full screen) is made to fill the screen, a dialog is left alone. If the new window lands in another workspace it is parked right away.
 - Clicking an app in the Dock (or a notification) whose window is in another workspace shows that workspace.
 - Minimized windows, windows in macOS full screen and windows of a hidden app (Cmd+H) are never parked.
+- A workspace renamed in Settings (or by hand in config.json, same place in the list) keeps its windows under the new name (log: `workspace X renamed to Y, its windows stay in it`). Before 2026-11-25 a rename looked like a removed workspace and its windows jumped into the workspace you were in. A removed workspace's windows still come to the workspace you are in.
+- A window that can't be parked because its app doesn't say where the window is (seen right after the Mac wakes up, when apps answer slowly) is tried again every half second, up to 10 times (log: `couldn't hide ... yet (...), trying again (N of 10)`). Before 2026-11-25 it stayed on screen until your next click.
+- Plugging in or removing a screen makes it look at every window again at once and 1.5 s later, so a parked window doesn't stick out onto the new screen.
 
 **Never losing a window:**
 - Where every parked window was is written to `window-state.json` (next to config.json) before it is moved.
@@ -96,7 +99,7 @@ Before 1.0 the tracker ran next to AeroSpace for 9 days (2026-11-05 to 2026-11-1
 
 **Log lines** start with `WorkspaceManager:` (`Core -> School, 3 shown, 2 parked`, `new windows: ...`, `paused: ...`). Window titles are never logged.
 
-**Known limits:** only tested with one display. Switching to an empty workspace puts AeroSwitcher itself in front (so keys don't go into a hidden window); click any app or press a workspace key to carry on. Windows of an app that macOS reports as hidden (Cmd+H) are never parked, like in AeroSpace; an app started in the background by a script can count as hidden until it first comes to the front, so its windows stay visible in another workspace until then (seen with TextEdit in testing). An app that moves its own window back on screen while parked is parked again at the next update. Windows of an app that answers slowly appear in Cmd+Tab a moment late.
+**Known limits:** only tested with one display (screen changes are handled, but a second screen has never been tried). Switching to an empty workspace puts AeroSwitcher itself in front (so keys don't go into a hidden window); click any app or press a workspace key to carry on. Windows of an app that macOS reports as hidden (Cmd+H) are never parked, like in AeroSpace; an app started in the background by a script can count as hidden until it first comes to the front, so its windows stay visible in another workspace until then (seen with TextEdit in testing). An app that moves its own window back on screen while parked is parked again at the next update. Windows of an app that answers slowly appear in Cmd+Tab a moment late.
 
 ### Taking the screenshots
 
@@ -135,6 +138,10 @@ Alongside your real open windows, the switcher can show a row of grayed out tile
 
 **Where the tiles come from (since 2026-11-20).** By default the tiles are simply the apps of each workspace in the Workspaces tab (`tilesFromWorkspaces`, missing means on; `tilesFromRules` in `Config.swift`), in the same order, so there is one list to keep instead of two. A rule is only a piece of text, so the app is looked up: first the way `open -a` finds a name (with a helper app inside another app, like RobloxStudio's, replaced by the outer app), then for text like `Ableton Live` every installed app whose place on disk contains it and that this rule really wins (so `Roblox` doesn't pick RobloxStudio, which has its own rule). A rule that finds no installed app gets no tile. Finder is special (since 2026-11-21, `staysWhereOpenedBundleIds` in `Config.swift`): it can be in several workspaces, gets a tile in each, and its windows are never moved by a rule, so a Finder window stays in the workspace you opened it in. An old hand-made tile for the same app still lends its name, match text, Open text, new-window style and icon. With **Use workspace apps as tiles** off (Settings > General), the hand-made tiles in `workspaces` are used again and the Launcher tiles tab appears.
 
+**Minimized windows (since 2026-11-25).** A window minimized with the yellow button gets no card in Cmd+Tab, like macOS's own Cmd+Tab. Its app shows as a tile instead, with the "Running" dot (or as a "No window" tile if it isn't in any workspace), and picking that tile brings the minimized window back and focuses it (`openTile` in `WindowController.swift`) instead of asking macOS to open the app. The `Switcher:` log line counts them: `windows 3 (+1 minimized)`.
+
+**A tile that fails to open is tried once more (since 2026-11-25).** `open -a` can fail once for no lasting reason (WhatsApp's tile got macOS error -10699, one of macOS's internal errors, and the same click worked 47 s later), so a failed `open -a` is retried after 1.5 s and only a second failure shows the alert. New-window AppleScripts (Finder, Terminal) are not retried.
+
 A grayed out tile actually covers two different situations: the app might be fully quit, or it might already be running fine, just with no window in this particular workspace (it could have one open elsewhere, or none at all). Those lead to different outcomes when you click the tile, so each one shows a small dot under its icon (the same convention as the Dock) plus a "Running" or "Quit" label, computed by `isAppRunning()` checking `NSWorkspace.shared.runningApplications` for a process matching that app.
 
 **Known apps (added 2026-11-02, Phase 13).** Some apps leave background processes running that don't mean the app is open, which made their tile say "Running" while the app was closed. Each such app gets one small JSON file in the `KnownApps/` folder of the repo. `build.sh` copies the folder into the app (`Contents/Resources/KnownApps/`), and AeroSwitcher reads every `.json` file in it once at launch (`loadKnownApps` in `Config.swift`). The log then says `Known apps: N loaded (...)`; a file that can't be read is skipped with a `Known apps: could not read ...` warning, it never stops the app. The fields:
@@ -156,6 +163,8 @@ This is driven by the `"workspaces"` section of `~/Library/Application Support/A
 `missingLauncherApps` compares that roster against your real open windows and returns whichever configured apps aren't currently running. `launchApp` normally runs `open -a <app name>` to start one when you pick it.
 
 ### Apps running with no window anywhere, and nowhere configured either
+
+(Finder is left out of these since 2026-11-25: it is always running, so with no Finder window open it showed up as a "No window" tile by itself. It only gets a tile from a workspace's apps.)
 
 Native macOS Cmd+Tab still shows an app that's running with zero windows open (picking it just brings the app forward with nothing on screen). AeroSwitcher fully replaces Cmd+Tab, so without something explicit for this case, that same app would become completely unreachable the moment you close its last window without quitting it: no real window to switch to.
 

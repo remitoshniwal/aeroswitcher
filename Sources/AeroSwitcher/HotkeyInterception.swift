@@ -118,7 +118,11 @@ class HotkeyManager {
         // Option held is handed straight back untouched, before any other
         // logic below even looks at it, so Option shortcuts in other apps
         // and typing special characters keep working.
-        if event.flags.contains(.maskAlternate) {
+        //
+        // Only for key presses and releases, not for modifier changes:
+        // letting go of Cmd while Option is still held must still close the
+        // Cmd+Tab panel (the flagsChanged block at the bottom).
+        if type != .flagsChanged && event.flags.contains(.maskAlternate) {
             if type == .keyDown, handleWindowManagerKey(event) {
                 return nil
             }

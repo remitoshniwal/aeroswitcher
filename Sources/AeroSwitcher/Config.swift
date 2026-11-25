@@ -1364,6 +1364,10 @@ func homelessRunningApps(allWindows: [AeroWindow], tracker: AppWorkspaceTracker)
         // utilities (which is also why AeroSwitcher itself, an .accessory
         // app, never shows up as one of its own tiles).
         .filter { $0.activationPolicy == .regular }
+        // Finder is always running, so with no Finder window open it would
+        // show up as a "No window" tile by itself, which the owner doesn't
+        // want (2026-11-24). It gets a tile only from a workspace's apps.
+        .filter { $0.bundleIdentifier != "com.apple.finder" }
         .compactMap { app -> HomelessApp? in
             guard let name = app.localizedName else { return nil }
             guard !namesWithWindows.contains(where: { namesMatch($0, name) }),
@@ -1639,7 +1643,7 @@ struct LauncherTile: Identifiable {
     var id: String { app.id }
 }
 
-func launchApp(_ app: LauncherApp) {
+func launchApp(_ app: LauncherApp, isRetry: Bool = false) {
     // Everything runs off the main actor: waiting for the command to finish
     // (needed to see whether it worked) would otherwise stall the UI thread
     // right as the panel is closing.
@@ -1682,6 +1686,19 @@ func launchApp(_ app: LauncherApp) {
             // whether a window then appeared.
             logInfo("launchApp: tile \"\(app.displayName)\" command finished, exit \(process.terminationStatus), \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms")
             guard process.terminationStatus != 0 else { return }
+            // `open -a` can fail once for no lasting reason: on 2026-11-25
+            // WhatsApp's tile got macOS error -10699 (one of macOS's
+            // "internal" errors, likely the app was still starting or
+            // quitting) and the same click 47 s later worked. So a failed
+            // `open -a` is tried once more after 1.5 s, and only a second
+            // failure shows the alert. AppleScripts are not retried (they
+            // could make two windows).
+            if app.newWindowScript == nil && !isRetry {
+                logWarn("launchApp: open -a \(app.openName) failed (exit \(process.terminationStatus)): \(errText), trying once more in 1.5 s")
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                launchApp(app, isRetry: true)
+                return
+            }
             logError("launchApp: \(app.newWindowScript == nil ? "open -a \(app.openName)" : "AppleScript for \(app.displayName)") failed (exit \(process.terminationStatus)): \(errText)")
             await MainActor.run {
                 if app.newWindowScript == nil {

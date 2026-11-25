@@ -155,6 +155,13 @@ final class WorkspaceManager: @unchecked Sendable {
     private var observers: [NSObjectProtocol] = []
     private var slowTimer: Timer?
     private var commandTimer: Timer?
+    // The workspace names at the last list update, to notice a RENAME
+    // (see renamedWorkspaces).
+    private var knownNames: [String] = []
+    // How many times in a row a window couldn't be parked because its app
+    // didn't say where the window is (see park). Each time another look is
+    // asked for a moment later, up to 10 times.
+    private var parkRetries = 0
 
     // MARK: Snapshot (any thread)
 
@@ -363,6 +370,24 @@ final class WorkspaceManager: @unchecked Sendable {
         tracked = Dictionary(managed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let now = Date()
 
+        // A workspace renamed in Settings (or by hand in config.json): its
+        // windows keep their workspace under the new name. Without this they
+        // looked like windows of a REMOVED workspace (below) and all jumped
+        // into the workspace you were in (found in the 2026-11-24 audit).
+        for (old, new) in renamedWorkspaces(from: knownNames, to: names) {
+            for (id, name) in workspaceOf where name == old { workspaceOf[id] = new }
+            if let list = recent.removeValue(forKey: old) { recent[new] = list }
+            recentlyGone = recentlyGone.mapValues { gone in
+                gone.workspace == old ? Gone(workspace: new, parked: gone.parked, restored: gone.restored, at: gone.at) : gone
+            }
+            logInfo("WorkspaceManager: workspace \(old) renamed to \(new), its windows stay in it")
+            if focusedWorkspace == old {
+                focusedWorkspace = new
+                onWorkspaceChanged?(new)
+            }
+        }
+        knownNames = names
+
         // The very first time: which workspace is showing? The one from the
         // file if AeroSwitcher was managing before (a restart), else the
         // one the rules give the focused window, else the first.
@@ -482,6 +507,18 @@ final class WorkspaceManager: @unchecked Sendable {
         publish()
     }
 
+    // Which workspaces were renamed between two lists of names: same number
+    // of workspaces, and at some place the old name is gone while the new
+    // one wasn't there before. That's exactly what Settings' rename does
+    // (it keeps the place). Anything else (added, removed, reordered) gives
+    // no pairs and is handled as before.
+    private func renamedWorkspaces(from old: [String], to new: [String]) -> [(String, String)] {
+        guard old.count == new.count, old != new else { return [] }
+        return zip(old, new).filter { pair in
+            pair.0 != pair.1 && !new.contains(pair.0) && !old.contains(pair.1)
+        }
+    }
+
     private func forget(_ id: CGWindowID) {
         if let name = workspaceOf.removeValue(forKey: id) {
             recent[name]?.removeAll { $0 == id }
@@ -532,6 +569,7 @@ final class WorkspaceManager: @unchecked Sendable {
     @discardableResult
     private func applyLayout() -> (shown: Int, parked: Int) {
         var shown = 0, hidden = 0
+        var notParked: [String] = []
         for (id, window) in tracked where parked[id] != nil && workspaceOf[id] == focusedWorkspace {
             unpark(window)
             shown += 1
@@ -544,7 +582,7 @@ final class WorkspaceManager: @unchecked Sendable {
         }
         for (id, window) in tracked where shouldBeParked(window) {
             if parked[id] == nil {
-                if park(window) { hidden += 1 }
+                if park(window) { hidden += 1 } else { notParked.append("\(id) \(window.appName)") }
             } else if let frame = window.frame, !ScreenLayout.shared.looksParked(frame), let point = parkPoint(for: window) {
                 // Parked on paper but back on screen: the app moved its
                 // window itself (some do when they wake up). Park it again;
@@ -554,7 +592,27 @@ final class WorkspaceManager: @unchecked Sendable {
                 })
             }
         }
+        retryParkingIfNeeded(notParked)
         return (shown, hidden)
+    }
+
+    // Some windows of a hidden workspace couldn't be parked (their app
+    // didn't say where they are, seen right after the Mac wakes up, when
+    // apps answer slowly). Until 2026-11-25 they simply stayed on screen
+    // until your next click. Now the list is looked at again half a second
+    // later, up to 10 times in a row, and the log says which windows.
+    private func retryParkingIfNeeded(_ notParked: [String]) {
+        guard !notParked.isEmpty else { parkRetries = 0; return }
+        parkRetries += 1
+        guard parkRetries <= 10 else { return }
+        logInfo("WorkspaceManager: couldn't hide \(notParked.joined(separator: ", ")) yet (\(parkFailureReason())), trying again (\(parkRetries) of 10)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            WindowTracker.shared.scheduleRefresh(reason: "park retry")
+        }
+    }
+
+    private func parkFailureReason() -> String {
+        ScreenLayout.shared.rightmostScreen() == nil ? "no screen known" : "its app didn't say where the window is"
     }
 
     // Parks one window. The order is the safety rule from the top of this
@@ -819,7 +877,8 @@ final class WorkspaceManager: @unchecked Sendable {
         let windows: [AeroWindow] = tracked.values.sorted { $0.id < $1.id }.compactMap { window in
             guard let name = workspaceOf[window.id] else { return nil }
             return AeroWindow(id: String(window.id), appPID: window.pid, workspace: name,
-                              appName: shownAppName(pid: window.pid, reported: window.appName), title: window.title)
+                              appName: shownAppName(pid: window.pid, reported: window.appName), title: window.title,
+                              isMinimized: window.minimized)
         }
         let focusedWindow = focusedWindowNow().flatMap { id in windows.first { $0.id == String(id) } }
         let state = currentState()

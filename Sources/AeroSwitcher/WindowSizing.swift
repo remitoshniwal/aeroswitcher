@@ -63,6 +63,14 @@ final class ScreenLayout: @unchecked Sendable {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.refresh()
             logInfo("Screens changed: \(self?.describe() ?? "?")")
+            // A screen added or removed moves the parking corner, and macOS
+            // moves windows around itself. Look at every window again now
+            // and once more when macOS has finished, so a parked window
+            // never sticks out onto the new screen until your next click.
+            WindowTracker.shared.scheduleRefresh(reason: "screens changed")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                WindowTracker.shared.scheduleRefresh(reason: "screens changed, second look")
+            }
         }
     }
 

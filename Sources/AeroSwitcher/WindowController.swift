@@ -94,6 +94,10 @@ class SwitcherWindowController: NSObject {
     // instead, since it already has the full window list.
     private var originalFocusedWindow: AeroWindow?
 
+    // This workspace's minimized windows at the last Cmd+Tab (they get no
+    // card, see show()). Picking the tile of their app brings one back.
+    private var minimizedWindows: [AeroWindow] = []
+
     private var isVisible = false
     var isOpen: Bool { isVisible }
 
@@ -375,16 +379,22 @@ class SwitcherWindowController: NSObject {
             // empty and only actually give up once launcher tiles turn out
             // to be empty too, below.
             let oneAnswer = await windowListTask.value
-            let rawWindows: [AeroWindow]
+            let listedWindows: [AeroWindow]
             if let oneAnswer {
                 // This workspace's windows, in AeroSpace's own order (the
                 // same order `--workspace focused` gives, checked
                 // 2026-11-05). An empty workspace has no "focused" line, so
                 // it gets no cards and its name is asked for below.
-                rawWindows = oneAnswer.focusedWorkspace.map { name in oneAnswer.windows.filter { $0.workspace == name } } ?? []
+                listedWindows = oneAnswer.focusedWorkspace.map { name in oneAnswer.windows.filter { $0.workspace == name } } ?? []
             } else {
-                rawWindows = await Task.detached { getWindows(scope: "focused") }.value
+                listedWindows = await Task.detached { getWindows(scope: "focused") }.value
             }
+            // Minimized windows (yellow button) get no card, like macOS's own
+            // Cmd+Tab: their app shows as a tile with the "running" dot
+            // instead (missingLauncherApps finds no card for it), and picking
+            // that tile un-minimizes the window (openTile, below).
+            let rawWindows = listedWindows.filter { !$0.isMinimized }
+            self.minimizedWindows = listedWindows.filter(\.isMinimized)
             // Needed for orphanedRunningApps below — has to be the FULL
             // cross-workspace list, not just this workspace's, since "zero
             // windows on the entire Mac" is what actually makes an app
@@ -403,7 +413,7 @@ class SwitcherWindowController: NSObject {
             let workspaceName: String?
             if let name = oneAnswer?.focusedWorkspace {
                 workspaceName = name
-            } else if let name = rawWindows.first?.workspace, !name.isEmpty {
+            } else if let name = listedWindows.first?.workspace, !name.isEmpty {
                 workspaceName = name
             } else {
                 workspaceName = await Task.detached { getCurrentWorkspaceName() }.value
@@ -456,13 +466,15 @@ class SwitcherWindowController: NSObject {
             // + orphaned "No window" tiles) ahead of fully Quit apps, so
             // the row reads left-to-right as "stuff you could jump
             // straight to" before "stuff that needs a fresh launch."
-            let tiles = configuredLauncherItems + orphanedRunningApps(allWindows: allWindows, workspace: workspaceName, tracker: self.appWorkspaceTracker)
+            // Minimized windows don't count as "has a window" here, so an app
+            // whose only windows are minimized still gets a tile to reach it.
+            let tiles = configuredLauncherItems + orphanedRunningApps(allWindows: allWindows.filter { !$0.isMinimized }, workspace: workspaceName, tracker: self.appWorkspaceTracker)
             self.launcherRunning = launcherRunningStates(tiles)
             self.launcherItems = sortedLauncherItems(tiles, running: self.launcherRunning)
 
             // Truly nothing to show at all — no real windows, no launcher
             // tiles either. Only now is there actually nothing to open for.
-            logInfo("Switcher: workspace \(workspaceName), windows \(rawWindows.count), thumbnails \(loaded.count), launcher tiles \(self.launcherItems.count), took \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms (window lists \(listsMs) ms \(listsSource), screenshots \(screenshotsMs) ms, \(usedEarly) of \(windows.count) started early, \(lateCount) late)")
+            logInfo("Switcher: workspace \(workspaceName ?? "none"), windows \(rawWindows.count)\(self.minimizedWindows.isEmpty ? "" : " (+\(self.minimizedWindows.count) minimized)"), thumbnails \(loaded.count), launcher tiles \(self.launcherItems.count), took \(Int(Date().timeIntervalSince(startedAt) * 1000)) ms (window lists \(listsMs) ms \(listsSource), screenshots \(screenshotsMs) ms, \(usedEarly) of \(windows.count) started early, \(lateCount) late)")
             guard !loaded.isEmpty || !self.launcherItems.isEmpty else {
                 logWarn("Switcher: nothing to show (no windows with thumbnails, no launcher tiles), not opening")
                 sessionActive = false
@@ -547,7 +559,7 @@ class SwitcherWindowController: NSObject {
             // Alphabetical rather than whatever order AeroSpace happens to
             // list workspaces in — so the overview's layout is always the
             // same and predictable, not dependent on definition order in
-            // ~/.aerospace.toml or which ones you've visited recently.
+            // config.json or which ones you've visited recently.
             let names = await namesTask.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 
             // Keep the tracker current with today's real snapshot first,
@@ -664,7 +676,7 @@ class SwitcherWindowController: NSObject {
     func confirmSelection() {
         if showingAllWorkspaces { closeOverview(); return }
         if let idx = launcherSelectedIndex, launcherItems.indices.contains(idx) {
-            launchApp(launcherItems[idx])
+            openTile(launcherItems[idx])
             hide()
             return
         }
@@ -675,6 +687,21 @@ class SwitcherWindowController: NSObject {
         guard !items.isEmpty else { hide(); return }
         focusWindow(id: items[selectedIndex].id, pid: items[selectedIndex].appPID)
         hide()
+    }
+
+    // A tile was picked. If its app has a minimized window in this workspace,
+    // that window comes back (the window manager takes it out of the Dock
+    // and focuses it, see nativeFocus in WorkspaceManager.swift). Otherwise
+    // the app is opened as before (launchApp, Config.swift).
+    private func openTile(_ app: LauncherApp) {
+        if let window = minimizedWindows.first(where: { window in
+            app.matches(name: window.appName, bundleID: NSRunningApplication(processIdentifier: window.appPID)?.bundleIdentifier)
+        }) {
+            logInfo("Switcher: tile \"\(app.displayName)\" brings back its minimized window \(window.id)")
+            focusWindow(id: window.id, pid: window.appPID)
+            return
+        }
+        launchApp(app)
     }
 
     // Shared by Escape and by confirmSelection() while the overview is
@@ -1066,7 +1093,7 @@ class SwitcherWindowController: NSObject {
                 self?.hide()
             },
             onLaunch: { [weak self] app in
-                launchApp(app)
+                self?.openTile(app)
                 self?.hide()
             }
         )
