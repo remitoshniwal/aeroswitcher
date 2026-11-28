@@ -139,6 +139,20 @@ final class TrackedApp: @unchecked Sendable {
         let subscription: AXSubscription  // kept so its notifications keep coming
         var kind: AXWindowKind
         let subrole: String
+        // The last answers the app gave to "is it minimized?" and "is it in
+        // macOS full screen?". Kept because sometimes no answer comes: when
+        // the Mac goes to sleep or locks, EVERY app's windows answer macOS
+        // error -25202 ("not a valid window") for a moment (seen in the log
+        // 2026-11-26 to 28), and a busy app can miss the 1 second limit
+        // (-25204, axApplication in AccessibilityHelpers.swift). Until
+        // 2026-11-26 a missing answer counted as "no", so a minimized
+        // Obsidian window looked like a normal window with no position, and
+        // the window manager tried and failed 10 times in a row to hide it.
+        var minimized = false
+        var fullscreen = false
+        // true while the app keeps not answering about this window, so the
+        // log says so once instead of at every refresh.
+        var notAnswering = false
     }
     private var windows: [CGWindowID: Entry] = [:]
 
@@ -266,16 +280,41 @@ final class TrackedApp: @unchecked Sendable {
             }
         }
 
-        let list = windows.map { id, entry in
-            TrackedWindow(
+        // Ask each window where it is and what state it's in. An answer that
+        // doesn't come keeps the last one (see Entry above). The log gets one
+        // line per app when its windows stop answering (not one per window,
+        // not at every refresh). The error number is macOS's: -25202 = "not
+        // a valid window" (the Mac going to sleep or locking, or the window
+        // closing right now), -25204 = no answer within the time limit.
+        var list: [TrackedWindow] = []
+        var stoppedAnswering: [String] = []
+        var lastError = AXError.success
+        for (id, entry) in windows {
+            var raw: AnyObject?
+            let minimizedError = AXUIElementCopyAttributeValue(entry.element, kAXMinimizedAttribute as CFString, &raw)
+            if minimizedError == .success, let answer = raw as? NSNumber {
+                windows[id]?.minimized = answer.boolValue
+                windows[id]?.notAnswering = false
+            } else if !entry.notAnswering {
+                windows[id]?.notAnswering = true
+                stoppedAnswering.append("\(id) (\(entry.minimized ? "minimized" : "not minimized"))")
+                lastError = minimizedError
+            }
+            if let fullscreen = axBool(entry.element, "AXFullScreen") { windows[id]?.fullscreen = fullscreen }
+            let current = windows[id] ?? entry
+            list.append(TrackedWindow(
                 id: id, pid: pid, appName: appName, bundleId: bundleId,
                 kind: entry.kind, subrole: entry.subrole,
-                minimized: axBool(entry.element, kAXMinimizedAttribute) ?? false,
+                minimized: current.minimized,
                 appHidden: context.appHidden,
                 frame: axFrame(entry.element),
-                fullscreen: axBool(entry.element, "AXFullScreen") ?? false,
+                fullscreen: current.fullscreen,
                 appPath: appPath,
-                title: axString(entry.element, kAXTitleAttribute) ?? "")
+                title: axString(entry.element, kAXTitleAttribute) ?? ""))
+        }
+        if !stoppedAnswering.isEmpty {
+            logInfo("WindowTracker: \(appName) didn't say whether its windows are minimized (macOS error \(lastError.rawValue)), "
+                + "keeping the last answers: \(stoppedAnswering.joined(separator: ", "))")
         }
         // Which window has the keyboard focus (AeroSpace's
         // getNativeFocusedWindow: the front app's focused window).
