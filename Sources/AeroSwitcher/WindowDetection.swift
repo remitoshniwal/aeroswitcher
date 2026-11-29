@@ -33,6 +33,11 @@ import AppKit
 //
 // If a particular app's window is sorted wrongly, this is the file to look
 // at. Each special case is one `id == .something` line.
+//
+// One rule here is AeroSwitcher's own, not AeroSpace's: FL Studio (added
+// 2026-11-29). It is the same fix the owner sent to AeroSpace as pull
+// request https://github.com/nikitabobko/AeroSpace/pull/2338 (still open
+// and unanswered then), so if AeroSpace ever merges it, the two agree.
 
 enum AXWindowKind: String {
     case window
@@ -54,6 +59,7 @@ enum AeroSpaceKnownBundleId: String, Equatable {
     case codex = "com.openai.codex"
     case emacs = "org.gnu.Emacs"
     case finder = "com.apple.finder"
+    case flStudio = "com.image-line.flstudio"  // AeroSwitcher's own, see the top of this file
     case ghostty = "com.mitchellh.ghostty"
     case gimp = "org.gimp.gimp-2.10"
     case iphonesimulator = "com.apple.iphonesimulator"
@@ -248,6 +254,27 @@ func axIsWindowHeuristic(
         (id == .slack || id == .chrome || id?.isFirefox == true || id == .braveBrowser || id == .screenstudio || id == .cleanshotx || id == .iterm2 || id == .outlook || id == .codex || id == .wisprFlow)
     {
         return false
+    }
+
+    // AeroSwitcher's own rule (the owner's AeroSpace pull request 2338, see
+    // the top of this file). FL Studio draws its own title bars: its windows
+    // have no Accessibility title bar buttons and their subrole is
+    // AXUnknown, so every rule below calls ALL of them popups, and FL Studio
+    // never got a Cmd+Tab card and floated over every workspace. Sorted by
+    // window level instead (measured on the owner's Mac 2026-10-22):
+    // - main window, "Welcome to FL Studio": normal level (the welcome
+    //   window is modal panel level, 8, while FL Studio is in front)
+    // - Mixer, Settings, a detached plugin window: always on top level (3)
+    // - "Save changes?": modal panel level (8)
+    // - FL Studio's own menus (File menu, right-click menus): pop up menu
+    //   level (101). These are the only popups.
+    // All the windows then count as dialogs (AXUnknown, axIsDialogHeuristic),
+    // so they are never resized, which suits FL Studio: its window size
+    // can't be set from outside anyway.
+    if id == .flStudio {
+        return windowLevel == .normalWindow ||
+            windowLevel == .alwaysOnTopWindow ||
+            windowLevel == .unknown(windowLevel: Int(CGWindowLevelForKey(.modalPanelWindow)))
     }
 
     // Just don't do anything with "Ghostty Quick Terminal" windows.

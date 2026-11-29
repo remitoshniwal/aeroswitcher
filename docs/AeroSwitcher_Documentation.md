@@ -18,7 +18,7 @@ The app's code lives in `Sources/AeroSwitcher/`, one file per part of the app:
 | `Logging.swift` | The log file (`logInfo`, `logWarn`, `logError`, `logDebug`) |
 | `WorkspaceManager.swift` | The window manager: which window is in which workspace, hiding and showing windows, the Option keys' actions, never losing a window (see "The window manager" below) |
 | `WindowTracker.swift` | The live list of every real window on the Mac, read through Accessibility (see "The window list" below) |
-| `WindowDetection.swift` | AeroSpace's rules for "is this a real window, a dialog, or just a popup" |
+| `WindowDetection.swift` | AeroSpace's rules for "is this a real window, a dialog, or just a popup", plus one of AeroSwitcher's own (FL Studio) |
 | `WindowSizing.swift` | Screen sizes, making new windows fill the screen, and the smaller size of the toggle |
 | `AccessibilityHelpers.swift` | Reading and moving other apps' windows through Accessibility, and the macOS call that gives a window its number |
 | `WindowList.swift` | The questions Cmd+Tab, the overview and the menu ask about windows and workspaces, answered from the window manager's copy |
@@ -60,6 +60,8 @@ Cmd+Tab uses `getWindowsWithFocus()` (`WindowList.swift`): every workspace's win
 ### The window list
 
 `WindowTracker` (`WindowTracker.swift`) is AeroSwitcher's live list of every real window on the Mac, read straight from macOS through Accessibility, with AeroSpace's rules for telling real windows from popups (`WindowDetection.swift`). Each window carries its app, position and size, title (kept in memory for the Cmd+Tab card, never logged), whether it's minimized or in macOS full screen, and the tracker knows which window has the keyboard focus.
+
+**FL Studio (since 2026-11-29).** FL Studio draws its own title bars, so to macOS its windows have no title bar buttons and an unknown type, and AeroSpace's rules call every one of them a popup: no Cmd+Tab card, and it floated over every workspace. AeroSwitcher sorts FL Studio's windows by their window level instead: main window, Welcome screen, Mixer, Settings, detached plugin windows and "Save changes?" are windows (kept at their own size, FL Studio's size can't be set from outside), its own menus stay popups. This is the fix sent to AeroSpace as pull request 2338, still unanswered, so it now lives in AeroSwitcher (`WindowDetection.swift`). Its workspace comes from the normal rules (the owner's: Creative).
 
 How it keeps up: each watched app (every app with a Dock icon, plus a menu bar app once one of its windows is in front) gets its own background thread, and asks to be told when a window is created, closed, minimized or focused. macOS also says when apps start, quit, are hidden or come to the front, and every mouse button release counts too. Any of these makes the tracker ask the apps again for their windows, which takes a few milliseconds once it has talked to an app once. The tracker itself never moves a window; the window manager does, through the app's own thread (`act`).
 
