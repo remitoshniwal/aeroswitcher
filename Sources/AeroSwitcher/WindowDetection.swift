@@ -60,6 +60,7 @@ enum AeroSpaceKnownBundleId: String, Equatable {
     case emacs = "org.gnu.Emacs"
     case finder = "com.apple.finder"
     case flStudio = "com.image-line.flstudio"  // AeroSwitcher's own, see the top of this file
+    case flStudioPluginManager = "com.image-line.PluginManager"  // AeroSwitcher's own, started by FL Studio
     case ghostty = "com.mitchellh.ghostty"
     case gimp = "org.gimp.gimp-2.10"
     case iphonesimulator = "com.apple.iphonesimulator"
@@ -271,7 +272,13 @@ func axIsWindowHeuristic(
     // All the windows then count as dialogs (AXUnknown, axIsDialogHeuristic),
     // so they are never resized, which suits FL Studio: its window size
     // can't be set from outside anyway.
-    if id == .flStudio {
+    //
+    // FL Studio's Plugin Manager (Options > Manage plugins) is a separate
+    // app inside FL Studio's app folder, drawn the same way: one window,
+    // normal level, AXUnknown, no buttons (measured 2026-12-01). Without it
+    // here its window floated over every workspace and the app showed up
+    // as a "No window" tile.
+    if id == .flStudio || id == .flStudioPluginManager {
         return windowLevel == .normalWindow ||
             windowLevel == .alwaysOnTopWindow ||
             windowLevel == .unknown(windowLevel: Int(CGWindowLevelForKey(.modalPanelWindow)))

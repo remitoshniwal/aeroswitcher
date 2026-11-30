@@ -472,7 +472,11 @@ final class WorkspaceManager: @unchecked Sendable {
             if name != focusedWorkspace {
                 let from = focusedWorkspace
                 focusedWorkspace = name
-                logInfo("WorkspaceManager: \(from) -> \(name) (following the focused window)")
+                // Which window took the focus (number and app, never the
+                // title): a switch into an empty workspace sometimes jumps
+                // straight back within a few seconds (11 of 191 times up to
+                // 2026-12-01), and the log couldn't say what pulled it back.
+                logInfo("WorkspaceManager: \(from) -> \(name) (following the focused window \(focusId) \(tracked[focusId]?.appName ?? "?"))")
                 onWorkspaceChanged?(name)
             }
         }

@@ -1323,6 +1323,9 @@ struct HomelessApp {
     let name: String
     let icon: NSImage?
     let lastWorkspace: String?
+    // Where the running app is on disk, nil if macOS doesn't say. The tile
+    // opens the app by this path, not by its name (orphanedRunningApps).
+    var appPath: String? = nil
 }
 
 // Every "normal" running app (native Cmd+Tab's own definition — see the
@@ -1382,7 +1385,7 @@ func homelessRunningApps(allWindows: [AeroWindow], tracker: AppWorkspaceTracker)
             // and resolvedAppIcon — app.icon can return a generic
             // placeholder the first time it's asked about a process.
             let icon = app.bundleURL.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? app.icon
-            return HomelessApp(name: name, icon: icon, lastWorkspace: tracker.workspace(for: name))
+            return HomelessApp(name: name, icon: icon, lastWorkspace: tracker.workspace(for: name), appPath: app.bundleURL?.path)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
 }
@@ -1398,7 +1401,12 @@ func homelessRunningApps(allWindows: [AeroWindow], tracker: AppWorkspaceTracker)
 func orphanedRunningApps(allWindows: [AeroWindow], workspace: String?, tracker: AppWorkspaceTracker) -> [LauncherApp] {
     homelessRunningApps(allWindows: allWindows, tracker: tracker)
         .filter { $0.lastWorkspace == nil || $0.lastWorkspace == workspace }
-        .map { LauncherApp(displayName: $0.name, matchKey: $0.name, openName: $0.name, isOrphaned: true) }
+        // Opened by the running app's own path. By name, `open -a` only finds
+        // apps macOS knows by that name: FL Studio's Plugin Manager lives
+        // inside FL Studio's app folder, so its "No window" tile failed with
+        // "Unable to find application named 'Plugin Manager'" (2026-12-01).
+        // The app is running, so the path always exists.
+        .map { LauncherApp(displayName: $0.name, matchKey: $0.name, openName: $0.appPath ?? $0.name, isOrphaned: true) }
 }
 
 // windowCount is always 0 here, on purpose: that's exactly what
@@ -1665,9 +1673,12 @@ func launchApp(_ app: LauncherApp, isRetry: Bool = false) {
             // as resolvedAppIcon, kept for the same reason: no other call
             // turns a plain name into an app. Only the app's file path is
             // logged, never a window title.
-            let resolved = NSWorkspace.shared.fullPath(forApplication: app.openName) ?? "no app found by that name"
+            let resolved = appPath(forOpenName: app.openName) ?? "no app found by that name"
             logInfo("launchApp: tile \"\(app.displayName)\" runs open -a \"\(app.openName)\", macOS resolves that to \(resolved)")
-            if let helper = helperAppInside(openName: app.openName) {
+            // Not for a "No window" tile: it opens the exact app that is
+            // running, even one inside another app (FL Studio's Plugin
+            // Manager), and has no Open field to change anyway.
+            if !app.isOrphaned, let helper = helperAppInside(openName: app.openName) {
                 logWarn("launchApp: that is a helper app inside \(helper.outerApp), which may quit at once. Put \(helper.outerApp) in the tile's Open field (Settings > Launcher tiles shows a button for it).")
             }
         }
@@ -1693,7 +1704,9 @@ func launchApp(_ app: LauncherApp, isRetry: Bool = false) {
             // `open -a` is tried once more after 1.5 s, and only a second
             // failure shows the alert. AppleScripts are not retried (they
             // could make two windows).
-            if app.newWindowScript == nil && !isRetry {
+            // No second try when macOS has no app by that name at all: that
+            // won't change in 1.5 s, it only delays the alert.
+            if app.newWindowScript == nil && !isRetry && !errText.contains("Unable to find application") {
                 logWarn("launchApp: open -a \(app.openName) failed (exit \(process.terminationStatus)): \(errText), trying once more in 1.5 s")
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 launchApp(app, isRetry: true)
