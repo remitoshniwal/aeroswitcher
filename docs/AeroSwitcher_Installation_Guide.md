@@ -75,9 +75,9 @@ The ticks update by themselves. It is always in the menu bar menu under **Permis
 
 ![The switcher panel](images/switcher.png)
 
-**C4. Make the workspaces yours.** Menu bar menu > **Settings... > Workspaces**: rename workspaces, add more, record their keys by clicking the key chip, and send apps to a workspace with **+ App**. Right-click an app to move it to another workspace. A workspace's apps also show as grey tiles in Cmd+Tab while they aren't open; to pick the tiles yourself, turn off **Use workspace apps as tiles** in **General** and a **Launcher tiles** tab appears. The other tabs set the keys inside the switcher and custom icons. Every change applies at once.
+**C4. Make the workspaces yours.** Menu bar menu > **Settings... > Workspaces**: rename workspaces, add more, record their keys by clicking the key chip, and send apps to a workspace with **+ App**. Right-click an app to move it to another workspace. A workspace's apps also show as grey tiles in Cmd+Tab while they aren't open; to pick the tiles yourself, turn off **Use workspace apps as tiles** in **General** and a **Launcher Tiles** tab appears. The other tabs set the keys inside the switcher and custom icons. Every change applies at once.
 
-**C5. Optional: start it at login.** Turn on **Open at Login** in the menu bar menu (also in **Settings... > General**). Log out and back in once to check it starts by itself.
+**C5. Optional: start it at login.** Turn on **Open at login** in **Settings... > General**. Log out and back in once to check it starts by itself.
 
 It runs with no Dock icon, only the workspace name in the menu bar.
 
@@ -91,7 +91,7 @@ Quit AeroSwitcher from its menu so every window comes back on screen, then move 
 
 ## If something doesn't work
 
-AeroSwitcher keeps a log of what it did and what failed: **Settings... > General > Show log**, or `~/Library/Logs/AeroSwitcher/AeroSwitcher.log`. The first lines say which version it is. Read through it before sharing it, it contains file paths.
+AeroSwitcher keeps a log of what it did and what failed: **Settings... > General > Show Log**, or `~/Library/Logs/AeroSwitcher/AeroSwitcher.log`. The first lines say which version it is. Read through it before sharing it, it contains file paths.
 
 - **A window is missing** → menu bar menu > **Bring Back All Windows**. Every window comes back on screen, in the workspace you're in.
 - **Warning triangle in the menu bar** → the window manager is paused. The menu and the Permissions window say why: no Accessibility permission, no workspaces, or AeroSpace running.

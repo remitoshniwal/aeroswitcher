@@ -336,10 +336,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     // appVersion() in Config.swift.
     @objc private func aboutClicked() {
         logInfo("Menu: about")
-        showAbout()
+        Self.showAbout()
     }
 
-    private func showAbout() {
+    // Static so the settings window's app menu can show it too.
+    static func showAbout() {
         let repoURL = "https://github.com/remitoshniwal/aeroswitcher"
         let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
         let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]

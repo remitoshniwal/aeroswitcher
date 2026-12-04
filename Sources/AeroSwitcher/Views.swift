@@ -180,23 +180,21 @@ private struct ThumbnailCard: View {
 // tiles get dimmed HARDER — running or quit, either way it's the
 // workspace's own roster doing the not-currently-open-here waiting, so
 // that's the one that should visually recede, not the app that showed up
-// uninvited. That dimming (see `dim` below) applies to the box, the
-// running-dot, the selection ring, and both text labels — NOT the icon
-// itself, which always renders at full brightness regardless of any of
-// this, so it stays recognizable even on a greyed tile.
+// uninvited. That dimming (see `dim` below) applies to the box only.
+// The icon always renders at full brightness so it stays recognizable,
+// and since the design audit (2026-12-02) the running-dot and both text
+// labels have their own fixed levels instead, readable on every tile
+// (orphans' names are still a little brighter, see the name Text).
 private struct LauncherCard: View {
     let app: LauncherApp
     let isRunning: Bool
     let isSelected: Bool
     let onTap: () -> Void
 
-    // Everything on a greyed tile dims by this amount EXCEPT the icon
-    // itself, which stays at full, undimmed brightness — an icon at 15-30%
-    // opacity is hard to actually recognize at a glance, defeating the
-    // point of showing a real one at all. Kept as one named value so the
-    // box, running-dot, selection ring, and both text labels all still
-    // dim by the exact same amount they always did, just no longer
-    // multiplied into the icon too.
+    // How much the grey box of a tile dims. Only the box: the icon stays
+    // at full brightness (an icon at 15-30% opacity is hard to recognize),
+    // the selection ring is never dimmed, and the dot and text have their
+    // own readable levels below.
     private var dim: Double { app.isOrphaned ? 0.6 : 0.4 }
 
     var body: some View {
@@ -259,11 +257,13 @@ private struct LauncherCard: View {
                 )
                 .overlay(alignment: .bottom) {
                     if isRunning {
+                        // Not dimmed with the box: at 0.85 x dim it was too
+                        // faint to notice. 0.6 is about 5:1 on the panel,
+                        // above the 3:1 Apple asks for a small graphic.
                         Circle()
-                            .fill(Color.white.opacity(0.85))
+                            .fill(Color.white.opacity(0.6))
                             .frame(width: 5, height: 5)
                             .padding(.bottom, 6)
-                            .opacity(dim)
                     }
                 }
                 .overlay(
@@ -275,23 +275,31 @@ private struct LauncherCard: View {
                         .padding(-3)
                         .opacity(isSelected ? 1 : 0)
                 )
+            // The text is NOT dimmed with the box (design audit 2026-12-02).
+            // It used to be white 0.35 and then x dim (0.4) on top, about
+            // 1.5:1 against the panel, so the names were nearly invisible.
+            // Apple asks for at least 4.5:1 for text this size. These
+            // levels pass (0.58 is about 5:1 to 6:1 depending on what's
+            // behind the blur) and still sit below the window cards' 0.72,
+            // so tiles stay quieter than real windows. Change the three
+            // numbers here to make the tiles louder or quieter, but don't
+            // go below 0.5.
             Text(app.displayName)
-                .foregroundColor(.white.opacity(isSelected ? 0.9 : (app.isOrphaned ? 0.5 : 0.35)))
+                .foregroundColor(.white.opacity(isSelected ? 0.92 : (app.isOrphaned ? 0.66 : 0.58)))
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: cardSize.width)
-                .opacity(dim)
             // Off by default's the other way around — this line only draws
             // at all if config.json's showTileStatusText is true (the
             // built-in default). Set it to false for quieter tiles that
             // just rely on the running-dot above instead.
+            // 11 pt (was 10) and 0.55 white (was 0.3 x dim, about 1.5:1).
             if shouldShowTileStatusText(appConfig) {
                 Text(app.isOrphaned ? "No window" : (isRunning ? "Running" : "Quit"))
-                    .foregroundColor(.white.opacity(0.3))
-                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(.white.opacity(0.55))
+                    .font(.system(size: 11, weight: .medium))
                     .tracking(0.3)
-                    .opacity(dim)
             }
         }
         .frame(width: cardSize.width)

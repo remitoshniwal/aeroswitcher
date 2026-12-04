@@ -1,6 +1,7 @@
 import Cocoa
 import SwiftUI
 import ServiceManagement
+import Combine
 import UniformTypeIdentifiers
 
 // MARK: - Settings window
@@ -400,7 +401,20 @@ final class SettingsModel: ObservableObject {
         }
     }
 
+    // Asks first (design audit 2026-12-02): one click used to wipe every
+    // key you had set, second keys included, with no way back. The red
+    // button is macOS's own mark for "this throws something away".
     func resetKeybinds() {
+        let alert = NSAlert()
+        alert.messageText = "Reset all keys?"
+        alert.informativeText = "Every key in this tab goes back to the default, and your second keys are removed."
+        alert.addButton(withTitle: "Reset")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons[0].hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            logDebug("Settings: kept the keybinds")
+            return
+        }
         let defaults = KeybindConfig()
         edit("reset keybinds to defaults", touching: [["keybinds"]]) { tree in
             // Unknown keys inside "keybinds" are left alone.
@@ -530,6 +544,7 @@ final class SettingsModel: ObservableObject {
             alert.informativeText = "Its \(rules) app\(rules == 1 ? "" : "s") will be removed too."
             alert.addButton(withTitle: "Remove")
             alert.addButton(withTitle: "Cancel")
+            alert.buttons[0].hasDestructiveAction = true  // red, like Reset above
             guard alert.runModal() == .alertFirstButtonReturn else {
                 logDebug("Settings: kept window manager workspace \(name)")
                 return
@@ -951,28 +966,37 @@ enum WindowManagerKeyTarget: Equatable {
 
 // MARK: The window
 
+// Since the design audit (2026-12-02) this is macOS's standard settings
+// layout: a row of tabs with icons in the toolbar, like Safari's or Mail's
+// settings. AppKit's NSTabViewController (SettingsTabController below)
+// draws that toolbar by itself and puts the open tab's name in the title
+// bar ("General", "Keys", ...). What each tab shows is still the SwiftUI
+// view it always was, wrapped in SettingsPane.
 @MainActor
 final class SettingsWindow: NSObject, NSWindowDelegate {
     static let shared = SettingsWindow()
     private var window: NSWindow?
+    private var tabs: SettingsTabController?
     private let model = SettingsModel()
 
     func show() {
-        installEditMenuIfNeeded()
+        installMenusIfNeeded()
         model.refresh()
         model.refreshToggles()
         model.loadManagedWorkspaces()
         if window == nil {
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
-                styleMask: [.titled, .closable],
-                backing: .buffered,
-                defer: false)
-            window.title = "AeroSwitcher Settings"
+            let tabs = SettingsTabController(model: model)
+            let window = NSWindow(contentViewController: tabs)
+            // A close button only, no minimize or zoom, like other Mac
+            // settings windows.
+            window.styleMask = [.titled, .closable]
+            // The centered "icon above its name" tabs of settings windows.
+            window.toolbarStyle = .preference
+            window.setContentSize(SettingsPane<EmptyView>.size)
             window.isReleasedWhenClosed = false
             window.delegate = self
-            window.contentView = NSHostingView(rootView: SettingsView(model: model))
             window.center()
+            self.tabs = tabs
             self.window = window
         }
         // AeroSwitcher is a background app (no Dock icon). It has to become
@@ -990,16 +1014,26 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     // Copy, paste, select all and undo in text fields are menu shortcuts on
     // macOS: a key press is matched against the app's menus. AeroSwitcher
     // has no menus of its own (it's a menu bar app), so without these the
-    // shortcuts would do nothing in the window's text fields. Deliberately
-    // no Quit (Cmd+Q) item: quitting AeroSwitcher by accident while typing
-    // here would also turn off Cmd+Tab.
-    private func installEditMenuIfNeeded() {
+    // shortcuts would do nothing in the window's text fields. macOS only
+    // shows these menus while AeroSwitcher is the active app, which in
+    // practice means while this window is in front.
+    //
+    // The app menu is laid out the way Apple asks (About, Settings…, Quit).
+    // Quit has NO Cmd+Q on purpose: quitting AeroSwitcher by accident while
+    // typing here would also turn off Cmd+Tab. Close (Cmd+W) is in a small
+    // Window menu.
+    private func installMenusIfNeeded() {
         guard NSApp.mainMenu == nil else { return }
         let mainMenu = NSMenu()
 
+        // macOS shows this first menu under the app's name.
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Close Settings", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        appMenu.addItem(menuItem("About AeroSwitcher", #selector(aboutClicked)))
+        appMenu.addItem(.separator())
+        appMenu.addItem(menuItem("Settings…", #selector(settingsClicked), key: ","))
+        appMenu.addItem(.separator())
+        appMenu.addItem(menuItem("Quit AeroSwitcher", #selector(quitClicked)))
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
@@ -1015,17 +1049,140 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
+
         NSApp.mainMenu = mainMenu
+    }
+
+    private func menuItem(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.target = self
+        return item
+    }
+
+    @objc private func aboutClicked() {
+        logInfo("Settings menu: about")
+        MenuBarController.showAbout()
+    }
+
+    @objc private func settingsClicked() {
+        show()
+    }
+
+    @objc private func quitClicked() {
+        logInfo("Settings menu: quit")
+        NSApp.terminate(nil)
     }
 }
 
-// MARK: The views
+// The tabs. Each tab has an id (its name in the code: saved as the last
+// open tab, and what AEROSWITCHER_OPEN_SETTINGS takes), the name shown under
+// its icon, and an SF Symbol. To change an icon, change the symbol name in
+// init (names as in Apple's SF Symbols app).
+//
+// The Launcher Tiles tab only exists while the tiles are set by hand
+// (tilesFromWorkspaces off, see the General tab). It's added and removed
+// as that switch changes, see showLauncherTab.
+@MainActor
+final class SettingsTabController: NSTabViewController {
+    private let model: SettingsModel
+    private var tilesWatch: AnyCancellable?
+    // False while the tabs are being set up, so picking the first tab then
+    // doesn't overwrite the remembered one.
+    private var ready = false
+    private static let lastTabKey = "SettingsLastTab"
+    private static let launcherTab = "Launcher tiles"
 
-struct SettingsView: View {
+    init(model: SettingsModel) {
+        self.model = model
+        super.init(nibName: nil, bundle: nil)
+        tabStyle = .toolbar
+        // No crossfade between tabs, on purpose. With it, every tab shown
+        // after the first got a blurred, toolbar-high strip over its top
+        // (the first workspace card and the first keys were hidden under
+        // it; seen in captures 2026-12-05 on macOS 26).
+        transitionOptions = [.allowUserInteraction]
+        addTabViewItem(item("General", "General", "gearshape", GeneralTab(model: model)))
+        addTabViewItem(item("Workspaces", "Workspaces", "square.stack.3d.up", WorkspacesTab(model: model)))
+        if !model.tilesFromWorkspaces { addTabViewItem(launcherItem()) }
+        addTabViewItem(item("Keys", "Keys", "keyboard", KeysTab(model: model)))
+        addTabViewItem(item("Icons", "Icons", "paintpalette", IconsTab(model: model)))
+        // Opens on the tab used last time (Apple's advice for settings
+        // windows), or the one a test copy asked for.
+        select(testSettingsTab() ?? UserDefaults.standard.string(forKey: Self.lastTabKey) ?? "General")
+        ready = true
+        // compactMap: while config.json is broken (config is nil) the tab
+        // stays as it was. receive(on:) runs the change after SwiftUI has
+        // finished its own update.
+        tilesWatch = model.$config
+            .compactMap { $0 }
+            .map { $0.tilesFromWorkspaces ?? true }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] fromWorkspaces in self?.showLauncherTab(!fromWorkspaces) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    private func item<Content: View>(_ id: String, _ title: String, _ symbol: String, _ content: Content) -> NSTabViewItem {
+        let host = NSHostingController(rootView: SettingsPane(model: model) { content })
+        host.title = title
+        let item = NSTabViewItem(viewController: host)
+        item.identifier = id
+        item.label = title
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        return item
+    }
+
+    private func launcherItem() -> NSTabViewItem {
+        item(Self.launcherTab, "Launcher Tiles", "square.grid.2x2", LauncherTab(model: model))
+    }
+
+    private func index(of id: String) -> Int? {
+        tabViewItems.firstIndex { ($0.identifier as? String) == id }
+    }
+
+    private func select(_ id: String) {
+        if let index = index(of: id) { selectedTabViewItemIndex = index }
+    }
+
+    // Right after Workspaces, where it always was.
+    private func showLauncherTab(_ show: Bool) {
+        let current = index(of: Self.launcherTab)
+        if show, current == nil {
+            insertTabViewItem(launcherItem(), at: (index(of: "Workspaces") ?? 0) + 1)
+        } else if !show, let current {
+            if selectedTabViewItemIndex == current { select("Workspaces") }
+            removeTabViewItem(tabViewItems[current])
+        }
+    }
+
+    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: tabViewItem)
+        guard ready, let id = tabViewItem?.identifier as? String else { return }
+        UserDefaults.standard.set(id, forKey: Self.lastTabKey)
+    }
+}
+
+// What every tab shows: the notice bar on top while there is one (why a
+// change wasn't saved, etc.), then the tab itself, or only the
+// BrokenFileView while config.json can't be read. Every tab is the same
+// size, so the window doesn't jump when switching tabs; the Workspaces
+// cards were laid out for this size.
+struct SettingsPane<Content: View>: View {
+    static var size: NSSize { NSSize(width: 760, height: 560) }
+
     @ObservedObject var model: SettingsModel
-    // Which tab shows. Starts on General, except in a test copy started with
-    // AEROSWITCHER_OPEN_SETTINGS=<tab name> (see testSettingsTab below).
-    @State private var tab = testSettingsTab() ?? "General"
+    let content: () -> Content
+
+    init(model: SettingsModel, @ViewBuilder content: @escaping () -> Content) {
+        self.model = model
+        self.content = content
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1041,24 +1198,11 @@ struct SettingsView: View {
             if let problem = model.fileProblem {
                 BrokenFileView(problem: problem, retry: { model.refresh() })
             } else {
-                // The Launcher tiles tab only exists while the tiles are
-                // set by hand (tilesFromWorkspaces off, Workspaces tab).
-                TabView(selection: $tab) {
-                    GeneralTab(model: model).tabItem { Text("General") }.tag("General")
-                    WorkspacesTab(model: model).tabItem { Text("Workspaces") }.tag("Workspaces")
-                    if !model.tilesFromWorkspaces {
-                        LauncherTab(model: model).tabItem { Text("Launcher tiles") }.tag("Launcher tiles")
-                    }
-                    KeysTab(model: model).tabItem { Text("Keys") }.tag("Keys")
-                    IconsTab(model: model).tabItem { Text("Icons") }.tag("Icons")
-                }
-                .padding(12)
-                .onChange(of: model.tilesFromWorkspaces) { _, fromWorkspaces in
-                    if fromWorkspaces && tab == "Launcher tiles" { tab = "Workspaces" }
-                }
+                content()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 760, height: 560)
+        .frame(width: Self.size.width, height: Self.size.height)
     }
 }
 
@@ -1082,7 +1226,7 @@ struct BrokenFileView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             HStack {
                 Button("Open config.json") { NSWorkspace.shared.open(configFileURL()) }
-                Button("Try again", action: retry)
+                Button("Try Again", action: retry)
             }
             Spacer()
         }
@@ -1101,7 +1245,7 @@ struct GeneralTab: View {
                 Toggle("Use workspace apps as tiles", isOn: Binding(
                     get: { model.tilesFromWorkspaces },
                     set: { model.setTopLevelBool("tilesFromWorkspaces", $0) }))
-                    .help("Off: set the tiles yourself in the Launcher tiles tab.")
+                    .help("Off: set the tiles yourself in the Launcher Tiles tab.")
                 Toggle("Status text under tiles", isOn: Binding(
                     get: { model.config?.showTileStatusText ?? true },
                     set: { model.setTopLevelBool("showTileStatusText", $0) }))
@@ -1125,7 +1269,7 @@ struct GeneralTab: View {
                     set: { model.setTopLevelBool("showWorkspacesInMenu", $0) }))
             }
             Section("AeroSwitcher") {
-                Toggle("Open at Login", isOn: Binding(
+                Toggle("Open at login", isOn: Binding(
                     get: { model.launchAtLogin },
                     set: { _ in model.toggleLaunchAtLogin() }))
             }
@@ -1146,7 +1290,7 @@ struct GeneralTab: View {
             }
             Section("Log") {
                 Text(logFileURL().path).font(.callout).textSelection(.enabled)
-                Button("Show log") {
+                Button("Show Log") {
                     // Selects the file in Finder, or opens the folder if nothing was written yet.
                     if FileManager.default.fileExists(atPath: logFileURL().path) {
                         NSWorkspace.shared.activateFileViewerSelecting([logFileURL()])
@@ -1190,35 +1334,43 @@ struct AppChip: View {
     var accent = false   // a small dot after the name (the Icons tab: a custom icon is set)
     var onRemove: (() -> Void)? = nil
 
+    // The ✕ is a small 9 pt mark, but its click area is the whole right
+    // end of the chip, 20 x 22 (design audit 2026-12-02: the bare mark was
+    // about 8 pt wide, far below the 20 pt Apple gives as the smallest
+    // thing to click). That's why the ✕ sits outside the padded part.
     var body: some View {
-        HStack(spacing: 5) {
-            Image(nsImage: icon)
-                .resizable()
-                .frame(width: 16, height: 16)
-            Text(title)
-                .lineLimit(1)
-            if warning {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.orange)
+        HStack(spacing: 0) {
+            HStack(spacing: 5) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .frame(width: 16, height: 16)
+                Text(title)
+                    .lineLimit(1)
+                if warning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.orange)
+                }
+                if accent {
+                    Circle().fill(Color.accentColor).frame(width: 5, height: 5)
+                }
             }
-            if accent {
-                Circle().fill(Color.accentColor).frame(width: 5, height: 5)
-            }
+            .padding(.leading, 6)
+            .padding(.trailing, onRemove == nil ? 9 : 0)
+            .padding(.vertical, 3)
             if let onRemove {
                 Button(action: onRemove) {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .help("Remove \(title)")
                 .accessibilityLabel("Remove \(title)")
             }
         }
-        .padding(.leading, 6)
-        .padding(.trailing, onRemove == nil ? 9 : 7)
-        .padding(.vertical, 3)
         .background(Capsule().fill(Color.primary.opacity(0.09)))
         .contentShape(Capsule())
     }
@@ -1351,7 +1503,7 @@ struct TileDetailsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("Use \(warning.outerApp) instead") {
+                    Button("Use \(warning.outerApp) Instead") {
                         model.setTileField("open", to: warning.outerApp, at: index, in: workspace)
                     }
                     .controlSize(.small)
@@ -1688,10 +1840,15 @@ struct KeyChip: View {
             .buttonStyle(.plain)
             .help(recording ? "Press a key, or click to stop" : "Click to change")
             if clearable {
+                // 20 x 20 click area around the small mark (design audit
+                // 2026-12-02, it used to be just the 9 pt mark itself).
                 Button(action: onClear) {
                     Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Remove the second key")
                 .opacity(key.isEmpty ? 0 : 1)
                 .disabled(key.isEmpty)
                 .help("Remove")
@@ -2046,31 +2203,40 @@ struct WindowManagerKeyChip: View {
     var body: some View {
         let key = model.windowManagerKey(for: target)
         let recording = model.recordingWindowManagerKey == target
-        HStack(spacing: 4) {
+        let showsRemove = key != nil && !recording
+        // The padding is inside each button, so the whole chip can be
+        // clicked: the left part changes the key, the right end (20 x 22,
+        // design audit 2026-12-02; it used to be just the 9 pt ✕ itself)
+        // removes it.
+        HStack(spacing: 0) {
             Button {
                 if recording { model.stopRecording() } else { model.startRecordingWindowManagerKey(target) }
             } label: {
                 Text(recording ? "Press a key" : key.map { "⌥ \(keyDisplayName($0))" } ?? "Add key")
                     .font(key == nil || recording ? .callout : .body.monospaced())
                     .foregroundStyle(recording ? Color.accentColor : (key == nil ? .secondary : .primary))
+                    .padding(.leading, 7)
+                    .padding(.trailing, showsRemove ? 0 : 7)
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .help(recording ? "Press a letter or digit, Escape to stop" : "Click, then press a letter or digit. ⌥ is the Option key.")
-            if key != nil && !recording {
+            if showsRemove {
                 Button {
                     model.clearWindowManagerKey(for: target)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .help("Remove key")
                 .accessibilityLabel("Remove the key of \(target.title)")
             }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
         .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(recording ? 0.15 : 0.09)))
     }
 }
